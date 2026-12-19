@@ -81,12 +81,17 @@
         </div>
       </div>
 
-      <!-- Segmented Navigation -->
-      <nav class="flex items-center bg-[#EFECE6] p-1 rounded-xl shrink-0" aria-label="主导航">
+      <!-- Right Controls: Sound Toggle + Segmented Navigation -->
+      <div class="flex items-center gap-2 shrink-0">
+        <button type="button" id="btn-sound-toggle" class="w-9 h-9 rounded-xl bg-[#EFECE6] hover:bg-[#E5E0D7] text-[#1F2421] flex items-center justify-center transition-all" title="开关音效" aria-label="开关音效">
+          <i data-lucide="volume-2" class="w-4 h-4"></i>
+        </button>
+        <nav class="flex items-center bg-[#EFECE6] p-1 rounded-xl shrink-0" aria-label="主导航">
         <button type="button" data-tab="draw" class="nav-tab px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all">抽签</button>
         <button type="button" data-tab="menu" class="nav-tab px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all">菜单库</button>
         <button type="button" data-tab="history" class="nav-tab px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-all">记录</button>
-      </nav>
+        </nav>
+      </div>
     </div>
   </header>
 
@@ -403,8 +408,94 @@
         history: loadJSON(STORAGE_KEYS.HISTORY, []),
         locks: { breakfast: false, lunch: false, dinner: false },
         currentPick: { breakfast: null, lunch: null, dinner: null },
-        rollingSlots: { breakfast: false, lunch: false, dinner: false }
+        rollingSlots: { breakfast: false, lunch: false, dinner: false },
+        soundEnabled: true
       };
+
+      // ==================== CUTE WEB AUDIO SOUND ENGINE ====================
+      const SoundFX = (function () {
+        let ctx = null;
+
+        function ensureContext() {
+          if (!state.soundEnabled) return null;
+          try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!ctx) ctx = new AudioCtx();
+            if (ctx.state === 'suspended') {
+              ctx.resume().catch(() => {});
+            }
+            return ctx;
+          } catch (e) {
+            return null;
+          }
+        }
+
+        function playTone({ freq = 523.25, endFreq = null, type = 'sine', duration = 0.12, gain = 0.12, delay = 0 }) {
+          const ac = ensureContext();
+          if (!ac) return;
+          const now = ac.currentTime + delay;
+          const osc = ac.createOscillator();
+          const amp = ac.createGain();
+
+          osc.type = type;
+          osc.frequency.setValueAtTime(freq, now);
+          if (endFreq && endFreq > 0) {
+            osc.frequency.exponentialRampToValueAtTime(endFreq, now + duration);
+          }
+
+          amp.gain.setValueAtTime(0.0001, now);
+          amp.gain.linearRampToValueAtTime(gain, now + Math.min(0.014, duration * 0.25));
+          amp.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+          osc.connect(amp);
+          amp.connect(ac.destination);
+          osc.start(now);
+          osc.stop(now + duration + 0.02);
+        }
+
+        const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+
+        return {
+          unlock() {
+            ensureContext();
+          },
+          tick(step = 0) {
+            const f = PENTATONIC[step % PENTATONIC.length];
+            playTone({ freq: f, endFreq: f * 1.06, type: 'triangle', duration: 0.065, gain: 0.09 });
+          },
+          reveal() {
+            playTone({ freq: 783.99, type: 'sine', duration: 0.14, gain: 0.11, delay: 0 });
+            playTone({ freq: 1046.5, type: 'triangle', duration: 0.18, gain: 0.12, delay: 0.07 });
+            playTone({ freq: 1318.51, type: 'sine', duration: 0.26, gain: 0.10, delay: 0.14 });
+          },
+          confirm() {
+            const notes = [523.25, 659.25, 783.99, 1046.5];
+            notes.forEach((f, idx) => {
+              playTone({ freq: f, type: idx === 3 ? 'triangle' : 'sine', duration: idx === 3 ? 0.30 : 0.13, gain: 0.11, delay: idx * 0.065 });
+            });
+          },
+          lock(isLocked) {
+            if (isLocked) {
+              playTone({ freq: 659.25, type: 'sine', duration: 0.08, gain: 0.09, delay: 0 });
+              playTone({ freq: 880.0, type: 'sine', duration: 0.11, gain: 0.10, delay: 0.055 });
+            } else {
+              playTone({ freq: 880.0, type: 'sine', duration: 0.08, gain: 0.09, delay: 0 });
+              playTone({ freq: 659.25, type: 'sine', duration: 0.11, gain: 0.09, delay: 0.055 });
+            }
+          },
+          pop() {
+            playTone({ freq: 480, endFreq: 740, type: 'sine', duration: 0.06, gain: 0.07 });
+          },
+          add() {
+            playTone({ freq: 587.33, type: 'sine', duration: 0.10, gain: 0.09, delay: 0 });
+            playTone({ freq: 880.0, type: 'triangle', duration: 0.16, gain: 0.10, delay: 0.065 });
+          },
+          remove() {
+            playTone({ freq: 440, endFreq: 260, type: 'sine', duration: 0.11, gain: 0.08 });
+          }
+        };
+      })();
 
       let rollIntervalId = null;
       let toastTimerId = null;
@@ -416,6 +507,7 @@
         if (['breakfast', 'lunch', 'dinner'].includes(savedPrefs.singleSlot)) state.singleSlot = savedPrefs.singleSlot;
         if (typeof savedPrefs.avoidRecent === 'boolean') state.avoidRecent = savedPrefs.avoidRecent;
         if (savedPrefs.locks) state.locks = { ...state.locks, ...savedPrefs.locks };
+        if (typeof savedPrefs.soundEnabled === 'boolean') state.soundEnabled = savedPrefs.soundEnabled;
       }
 
       // Restore today's draft for tomorrow if exists
@@ -429,7 +521,8 @@
           mode: state.mode,
           singleSlot: state.singleSlot,
           avoidRecent: state.avoidRecent,
-          locks: state.locks
+          locks: state.locks,
+          soundEnabled: state.soundEnabled
         });
       }
 
@@ -525,6 +618,9 @@
 
         rollIntervalId = setInterval(() => {
           ticks++;
+          if (ticks < maxTicks) {
+            SoundFX.tick(ticks - 1);
+          }
           targets.forEach(s => {
             const candidate = pickRandomForSlot(s, ticks === maxTicks ? prevIds[s] : null);
             if (candidate) state.currentPick[s] = candidate;
@@ -548,6 +644,7 @@
             rollIntervalId = null;
             targets.forEach(s => { state.rollingSlots[s] = false; });
             persistDraft();
+            SoundFX.reveal();
           }
           renderDrawCards();
         }, 55);
@@ -587,6 +684,7 @@
 
         state.history.sort((a, b) => (a.date < b.date ? 1 : -1));
         saveJSON(STORAGE_KEYS.HISTORY, state.history);
+        SoundFX.confirm();
         renderAll();
         showToast('已保存为明天（' + tomorrow.shortDisplay + '）的菜单');
       }
@@ -634,6 +732,14 @@
 
       function renderHeaderAndTabs() {
         document.getElementById('tomorrow-date-label').textContent = tomorrow.display;
+
+        const soundBtn = document.getElementById('btn-sound-toggle');
+        if (soundBtn) {
+          soundBtn.innerHTML = `<i data-lucide="${state.soundEnabled ? 'volume-2' : 'volume-x'}" class="w-4 h-4"></i>`;
+          soundBtn.className = state.soundEnabled
+            ? 'w-9 h-9 rounded-xl bg-[#FFF3EB] text-[#D96B27] hover:bg-[#FFE7D6] flex items-center justify-center transition-all'
+            : 'w-9 h-9 rounded-xl bg-[#EFECE6] text-[#8C938F] hover:text-[#1F2421] flex items-center justify-center transition-all';
+        }
 
         document.querySelectorAll('.nav-tab').forEach(btn => {
           const active = btn.dataset.tab === state.activeTab;
@@ -872,9 +978,29 @@
 
       // ==================== EVENT LISTENERS ====================
 
+      // Unlock iOS Web Audio on first user interaction
+      ['touchstart', 'pointerdown', 'click'].forEach(evt => {
+        window.addEventListener(evt, () => SoundFX.unlock(), { once: true, passive: true });
+      });
+
+      // Sound toggle button
+      document.getElementById('btn-sound-toggle').addEventListener('click', () => {
+        state.soundEnabled = !state.soundEnabled;
+        persistPrefs();
+        renderHeaderAndTabs();
+        if (window.lucide) window.lucide.createIcons();
+        if (state.soundEnabled) {
+          SoundFX.reveal();
+          showToast('已开启可爱音效');
+        } else {
+          showToast('已静音');
+        }
+      });
+
       // Navigation tabs
       document.querySelectorAll('.nav-tab').forEach(btn => {
         btn.addEventListener('click', () => {
+          SoundFX.pop();
           state.activeTab = btn.dataset.tab;
           renderAll();
         });
@@ -882,6 +1008,7 @@
 
       // Mode switches
       document.getElementById('mode-full').addEventListener('click', () => {
+        SoundFX.pop();
         state.mode = 'full';
         persistPrefs();
         renderDrawControls();
@@ -889,6 +1016,7 @@
       });
 
       document.getElementById('mode-single').addEventListener('click', () => {
+        SoundFX.pop();
         state.mode = 'single';
         persistPrefs();
         renderDrawControls();
@@ -898,6 +1026,7 @@
       // Single slot selection
       document.querySelectorAll('.single-slot-btn').forEach(btn => {
         btn.addEventListener('click', () => {
+          SoundFX.pop();
           state.singleSlot = btn.dataset.singleSlot;
           persistPrefs();
           renderDrawControls();
@@ -928,6 +1057,7 @@
         const slot = btn.dataset.slot;
         if (btn.dataset.action === 'toggle-lock') {
           state.locks[slot] = !state.locks[slot];
+          SoundFX.lock(state.locks[slot]);
           persistPrefs();
           renderDrawCards();
         } else if (btn.dataset.action === 'reroll-slot') {
@@ -946,7 +1076,7 @@
       });
 
       document.getElementById('btn-confirm-plan').addEventListener('click', confirmTomorrowPlan);
-      document.getElementById('btn-copy-plan').addEventListener('click', copyTomorrowPlan);
+      document.getElementById('btn-copy-plan').addEventListener('click', () => { SoundFX.pop(); copyTomorrowPlan(); });
 
       // Add dish form
       document.getElementById('add-dish-form').addEventListener('submit', e => {
@@ -975,6 +1105,7 @@
         saveJSON(STORAGE_KEYS.MENU, state.menu);
         nameInput.value = '';
         renderMenuTab();
+        SoundFX.add();
         showToast('已添加「' + name + '」到菜单库');
       });
 
@@ -1002,6 +1133,7 @@
           const item = state.menu.find(d => d.id === id);
           if (item) {
             item.active = !item.active;
+            SoundFX.pop();
             saveJSON(STORAGE_KEYS.MENU, state.menu);
             renderMenuTab();
           }
@@ -1010,6 +1142,7 @@
           saveJSON(STORAGE_KEYS.MENU, state.menu);
           ensureInitialPick();
           renderAll();
+          SoundFX.remove();
           showToast('已删除菜品');
         }
       });
@@ -1022,6 +1155,7 @@
         state.history = state.history.filter(h => h.date !== date);
         saveJSON(STORAGE_KEYS.HISTORY, state.history);
         renderAll();
+        SoundFX.remove();
         showToast('已删除该日记录');
       });
 
