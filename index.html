@@ -415,14 +415,30 @@
       // ==================== CUTE WEB AUDIO SOUND ENGINE ====================
       const SoundFX = (function () {
         let ctx = null;
+        let iosAudioSessionConfigured = false;
+
+        function configureAudioSession() {
+          if (iosAudioSessionConfigured) return;
+          try {
+            if (navigator.audioSession && 'type' in navigator.audioSession) {
+              navigator.audioSession.type = 'playback';
+            }
+            iosAudioSessionConfigured = true;
+          } catch (e) {
+            // Ignore on browsers without navigator.audioSession
+          }
+        }
 
         function ensureContext() {
           if (!state.soundEnabled) return null;
           try {
+            configureAudioSession();
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
             if (!AudioCtx) return null;
-            if (!ctx) ctx = new AudioCtx();
-            if (ctx.state === 'suspended') {
+            if (!ctx || ctx.state === 'closed') {
+              ctx = new AudioCtx();
+            }
+            if (ctx.state !== 'running') {
               ctx.resume().catch(() => {});
             }
             return ctx;
@@ -431,9 +447,19 @@
           }
         }
 
-        function playTone({ freq = 523.25, endFreq = null, type = 'sine', duration = 0.12, gain = 0.12, delay = 0 }) {
-          const ac = ensureContext();
-          if (!ac) return;
+        function unlockSilentBuffer(ac) {
+          try {
+            const buffer = ac.createBuffer(1, 1, 22050);
+            const src = ac.createBufferSource();
+            src.buffer = buffer;
+            src.connect(ac.destination);
+            src.start(0);
+          } catch (e) {
+            // Ignore
+          }
+        }
+
+        function scheduleTone(ac, { freq = 523.25, endFreq = null, type = 'sine', duration = 0.12, gain = 0.12, delay = 0 }) {
           const now = ac.currentTime + delay;
           const osc = ac.createOscillator();
           const amp = ac.createGain();
@@ -454,11 +480,26 @@
           osc.stop(now + duration + 0.02);
         }
 
+        function playTone(opts) {
+          const ac = ensureContext();
+          if (!ac) return;
+          if (ac.state !== 'running') {
+            ac.resume().then(() => scheduleTone(ac, opts)).catch(() => {});
+          } else {
+            scheduleTone(ac, opts);
+          }
+        }
+
         const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
 
         return {
           unlock() {
-            ensureContext();
+            const ac = ensureContext();
+            if (!ac) return;
+            unlockSilentBuffer(ac);
+            if (ac.state !== 'running') {
+              ac.resume().catch(() => {});
+            }
           },
           tick(step = 0) {
             const f = PENTATONIC[step % PENTATONIC.length];
@@ -612,6 +653,9 @@
         targets.forEach(s => { state.rollingSlots[s] = true; });
         const prevIds = {};
         targets.forEach(s => { prevIds[s] = state.currentPick[s] ? state.currentPick[s].id : null; });
+
+        SoundFX.unlock();
+        SoundFX.tick(0);
 
         let ticks = 0;
         const maxTicks = 8;
@@ -978,9 +1022,12 @@
 
       // ==================== EVENT LISTENERS ====================
 
-      // Unlock iOS Web Audio on first user interaction
+      // Keep iOS Web Audio unlocked across gestures and background/foreground switches
       ['touchstart', 'pointerdown', 'click'].forEach(evt => {
-        window.addEventListener(evt, () => SoundFX.unlock(), { once: true, passive: true });
+        window.addEventListener(evt, () => SoundFX.unlock(), { passive: true });
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') SoundFX.unlock();
       });
 
       // Sound toggle button

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tomorrow-meal-v2';
+const CACHE_NAME = 'tomorrow-meal-v3';
 const CORE_ASSETS = [
   './',
   './index.html',
